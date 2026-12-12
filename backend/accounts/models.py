@@ -115,7 +115,9 @@ class User(AbstractUser):
     )
 
     phone_number = models.CharField(
-        max_length=16
+        max_length=16,
+        blank=True,
+        null=True
     )
 
     role = models.ForeignKey(
