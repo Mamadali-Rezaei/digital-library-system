@@ -12,9 +12,9 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint .",
     "typecheck": "tsc -b --pretty",
-    "test": "node --experimental-strip-types --test tests/*.test.ts && vitest run tests/auth-pages.test.tsx",
+    "test": "node --experimental-strip-types --test tests/*.test.ts && vitest run .test.tsx",
     "test:unit": "node --experimental-strip-types --test tests/*.test.ts",
-    "test:ui": "vitest run tests/auth-pages.test.tsx",
+    "test:ui": "vitest run .test.tsx",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {

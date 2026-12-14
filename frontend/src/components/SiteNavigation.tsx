@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { Link, NavLink } from 'react-router-dom'
 import { ArrowLeft, BookOpen, LogIn, LogOut, UserRound } from 'lucide-react'
 import { useAuth } from './useAuth'
+import { Plus, Search } from 'lucide-react'
+import { canCreate } from '../services/catalog'
 
 export function SiteNavigation() {
   const { session, logout } = useAuth()
@@ -33,7 +35,9 @@ export function SiteNavigation() {
       </Link>
       <nav className="site-header__nav" aria-label="ناوبری اصلی">
         <Link className="site-header__home-link" to="/">خانه</Link>
-        <a className="site-header__features-link" href="/#features">امکانات سامانه</a>
+        <NavLink to="/catalog">فهرست کتاب‌ها</NavLink>
+        <label className="book-search"><Search size={16} /><input type="search" disabled aria-label="جست‌وجوی کتاب" placeholder="جست‌وجوی کتاب · به‌زودی" /></label>
+        {canCreate(session) && <NavLink className="new-book-link" to="/resources/new"><Plus size={17} />ثبت منبع جدید</NavLink>}
         {session ? (
           <div className="site-header__account">
             <span className="site-header__name"><UserRound size={17} aria-hidden="true" />{fullName}</span>
