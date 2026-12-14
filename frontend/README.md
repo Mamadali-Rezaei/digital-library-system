@@ -9,7 +9,7 @@ A standalone React SPA for a Persian RTL library-management experience. The land
 - Vite 8
 - pnpm 12.15.0
 - Vazirmatn from Google Fonts
-- `i18n-iso-countries` for country-code metadata
+
 - `libphonenumber-js` for country and calling-code options
 - Lucide React for interface icons
 
@@ -64,13 +64,7 @@ The production bundle is written to `dist/`.
 
 ## Authentication flow
 
-The client provides `/register` and `/login` routes and a shared navigation bar. Set the API origin before starting the app:
-
-```sh
-cp .env.example .env
-```
-
-Edit `VITE_API_BASE_URL` only when the backend runs at a different origin. The default comes from the attached API contract (`http://127.0.0.1:8000`); the frontend code does not embed an environment-specific address.
+The client provides `/register` and `/login` routes and a shared navigation bar. Follow the [backend setup](../README.md) first. No frontend environment file is required. Vite proxies `/api/` to `http://127.0.0.1:8000`; set `DJANGO_ORIGIN` before starting Vite to change that target. Leave the legacy `VITE_API_BASE_URL` unset unless deliberately using a direct API origin with appropriate CORS configuration. Serve production builds behind a same-origin `/api/` reverse proxy.
 
 The service layer uses these endpoints:
 
@@ -81,7 +75,7 @@ The service layer uses these endpoints:
 
 Client validation improves form feedback but does not replace backend validation. The role and user profile come from the backend response; the registration form cannot choose a role. Passwords and tokens are never written to localStorage. Because the documented API returns JSON tokens rather than setting HttpOnly cookies, the SPA stores the token pair and user summary in `sessionStorage` so a page reload in the same tab restores the signed-in navigation. This is JavaScript-accessible storage and is not safe from XSS; the backend should use HttpOnly cookies if its contract is changed to support them. JWT access tokens are refreshed shortly before their `exp` time when available, and protected requests also refresh once after a 401. Concurrent refresh attempts share one request. A failed/blacklisted refresh clears the local session.
 
-The phone selector lists countries supported by the phone metadata with their matching calling codes; its selected two-letter country code is sent as `phone_country`, alongside `phone_number` when a number is supplied. The country selector is presentation and input assistance only: backend validation remains authoritative. Phone numbers accept 7–15 digits after converting Persian/Arabic numerals.
+The phone selector pairs country names with dialing codes. Enter the national number without a `+` prefix. The form converts Persian/Arabic digits, removes common separators and sends up to 16 ASCII digits alongside a two-letter `phone_country`. Empty phone fields are omitted together. Django validates the region and number with `phonenumbers` and stores E.164.
 
 ## Authentication checks
 
@@ -91,7 +85,7 @@ Run automated service and UI tests with:
 pnpm test
 ```
 
-The automated tests cover registration/login validation and API payloads, country/calling-code selection, duplicate email/username errors, username and email identifiers, session restoration/clearing, refresh rotation and invalidation, logout headers/body and navigation changes, and Persian API feedback. They use mocked HTTP responses. The repository does not contain the authentication backend, so live registration, account throttling, refresh-token blacklisting, and actual server-side logout invalidation have not been verified here.
+The frontend tests cover validation, country selection, API payloads, session restoration, refresh rotation, logout and Persian feedback using mocked HTTP. Run the Django tests and live checks in the [root guide](../README.md) separately. Django returns 401 for both invalid credentials and blocked logins, and 429 for registration throttling.
 
 ## Persian RTL and Vazirmatn
 

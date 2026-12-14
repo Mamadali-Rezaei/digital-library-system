@@ -12,13 +12,12 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint .",
     "typecheck": "tsc -b --pretty",
-    "test": "pnpm test:unit && pnpm test:ui",
+    "test": "node --experimental-strip-types --test tests/*.test.ts && vitest run tests/auth-pages.test.tsx",
     "test:unit": "node --experimental-strip-types --test tests/*.test.ts",
     "test:ui": "vitest run tests/auth-pages.test.tsx",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "i18n-iso-countries": "^7.14.0",
     "libphonenumber-js": "^1.13.18",
     "lucide-react": "^1.91.0",
     "react": "^19.3.1",

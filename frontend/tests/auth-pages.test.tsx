@@ -66,8 +66,8 @@ describe('authentication pages', () => {
     expect(selector.tagName).toBe('SELECT')
     expect(selector.options.length).toBeGreaterThan(200)
     expect([...selector.options].some((option) => option.value === 'IR' && option.textContent?.includes('+98'))).toBe(true)
-    expect(selector.querySelector('option[value="AC"]')).toBeNull()
-    expect(selector.querySelector('option[value="TA"]')).toBeNull()
+    expect(selector.querySelector('option[value="AC"]')?.textContent).toContain('+247')
+    expect(selector.querySelector('option[value="TA"]')?.textContent).toContain('+290')
     expect(selector.querySelector('option[value="XK"]')?.textContent).toContain('+383')
 
     await user.selectOptions(selector, 'US')
@@ -122,17 +122,18 @@ describe('authentication pages', () => {
   })
 
   it('submits registration with normalized fields and redirects to login', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', '')
     const fetchMock = vi.fn(async () => jsonResponse({ message: 'created', user }, 201))
     vi.stubGlobal('fetch', fetchMock)
     renderAt('/register')
     const user = await fillValidRegistration()
     await user.selectOptions(screen.getByLabelText('کشور و پیش‌شماره'), 'US')
-    await user.type(screen.getByLabelText('شماره تلفن (اختیاری)'), '2025550198')
+    await user.type(screen.getByLabelText('شماره تلفن (اختیاری)'), '۲۰۲ ۵۵۵-۰۱۹۸')
     await user.click(screen.getByRole('button', { name: 'ثبت‌نام' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
     const [url, init] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit]
-    expect(String(url)).toBe('https://api.example.test/api/auth/register/')
+    expect(String(url)).toBe(`${window.location.origin}/api/auth/register/`)
     expect(JSON.parse(String(init.body))).toMatchObject({
       first_name: 'Sara',
       username: 'sara_a',

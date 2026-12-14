@@ -19,6 +19,7 @@ export type LoginErrors = Partial<Record<keyof LoginInput, string>>
 
 function normalizePhoneNumber(phoneNumber: string): string {
   return phoneNumber.trim()
+    .replace(/[\s()-]/g, '')
     .replace(/[\u06f0-\u06f9]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
     .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
 }
@@ -38,7 +39,7 @@ export function normalizeRegistrationInput(input: RegistrationInput): Registrati
 export function validateRegistration(input: RegistrationInput): RegistrationErrors {
   const value = normalizeRegistrationInput(input)
   const errors: RegistrationErrors = {}
-  const lettersAndSpaces = /^[\p{L}\s]+$/u
+  const lettersAndSpaces = /^\p{L}+(?: \p{L}+)*$/u
   const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
   if (!value.first_name) errors.first_name = 'وارد کردن نام الزامی است.'
@@ -58,13 +59,8 @@ export function validateRegistration(input: RegistrationInput): RegistrationErro
     if (!/^[A-Z]{2}$/.test(value.phone_country)) {
       errors.phone_country = 'کد کشور باید شامل دو حرف باشد.'
     }
-    const phoneDigits = value.phone_number.replace(/\D/g, '')
-    if (
-      !/^\+?[\d\s()-]+$/.test(value.phone_number) ||
-      phoneDigits.length < 7 ||
-      phoneDigits.length > 15
-    ) {
-      errors.phone_number = 'شماره تلفن معتبر نیست.'
+    if (!/^\d{1,16}$/.test(value.phone_number)) {
+      errors.phone_number = 'شماره را بدون پیش‌شمارهٔ کشور و فقط با رقم وارد کنید.'
     }
   }
   if (!value.password) errors.password = 'وارد کردن رمز عبور الزامی است.'

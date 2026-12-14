@@ -31,7 +31,7 @@ function accessTokenExpiry(token: string): number | null {
 
 export function AuthProvider({ children }: PropsWithChildren) {
   const api = useMemo(
-    () => createAuthApi(import.meta.env.VITE_API_BASE_URL ?? ''),
+    () => createAuthApi(import.meta.env.VITE_API_BASE_URL?.trim() || window.location.origin),
     [],
   )
   const [session, setSession] = useState<AuthSession | null>(() => readAuthSession())

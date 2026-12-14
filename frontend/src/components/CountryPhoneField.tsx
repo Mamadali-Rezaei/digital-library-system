@@ -1,4 +1,3 @@
-import { getAlpha2Codes } from 'i18n-iso-countries'
 import { getCountries, getCountryCallingCode, type CountryCode } from 'libphonenumber-js'
 import { ChevronDown, Phone } from 'lucide-react'
 
@@ -12,9 +11,7 @@ interface CountryPhoneFieldProps {
 }
 
 const regionNames = new Intl.DisplayNames(['fa'], { type: 'region' })
-const isoCountryCodes = new Set(Object.keys(getAlpha2Codes()))
 const countryOptions = getCountries()
-  .filter((country) => isoCountryCodes.has(country))
   .map((country) => ({
     code: country,
     name: regionNames.of(country) ?? country,

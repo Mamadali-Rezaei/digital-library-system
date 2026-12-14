@@ -48,10 +48,6 @@ INSTALLED_APPS = [
     'accounts',
     'resources',
     'catalog',
-    'resource_collections',
-    'subscriptions',
-    'permissions',
-    'audit',
 ]
 
 AUTH_USER_MODEL = 'accounts.User'
