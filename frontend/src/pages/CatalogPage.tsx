@@ -1,0 +1,111 @@
+import { useEffect, useRef, useState } from 'react'
+import { BookOpen, ChevronLeft, ChevronRight, Library, X } from 'lucide-react'
+import { useAuth } from '../components/useAuth'
+import fallback from '../assets/default-cover.jpg'
+import { access, calendars, endpoint, guestFetch, type Book, type Shelf } from '../services/catalog'
+
+function useRequest() {
+  const { session, authenticatedFetch } = useAuth()
+  return session ? authenticatedFetch : guestFetch
+}
+
+function Cover({ book }: { book: Book }) {
+  const request = useRequest()
+  const [src, setSrc] = useState(fallback)
+  useEffect(() => {
+    if (!book.cover_image) return
+    const controller = new AbortController()
+    let url: string | undefined
+    request(`${endpoint}${book.id}/cover/`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return
+        const blob = await response.blob()
+        if (!controller.signal.aborted) {
+          url = URL.createObjectURL(blob)
+          setSrc(url)
+        }
+      }).catch(() => { /* Keep the library cover when the image is unavailable. */ })
+    return () => { controller.abort(); if (url) URL.revokeObjectURL(url) }
+  }, [book, request])
+  return <img src={src} alt="" onError={() => setSrc(fallback)} />
+}
+
+function BookCard({ book }: { book: Book }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const year = book.publication_year && book.calendar_type
+    ? `${book.publication_year.toLocaleString('fa', { useGrouping: false })} ${calendars[book.calendar_type]}` : ''
+  return <article className="book-card">
+    <div className="book-art"><Cover book={book} />{book.format && <b>{book.format}</b>}</div>
+    <div className="book-info">
+      <span className={`policy ${book.access_policy}`}>{access[book.access_policy]}</span>
+      <h2 dir="auto">{book.title}</h2>
+      <span>{book.authors.join('، ')}</span>
+      <small>{[book.categories.join('، '), year].filter(Boolean).join(' · ')}</small>
+      <button onClick={() => dialog.current?.showModal()}>مشاهده جزئیات <ChevronLeft size={17} /></button>
+    </div>
+    <dialog ref={dialog} aria-label={book.title}>
+      <button onClick={() => dialog.current?.close()} aria-label="بستن"><X /></button>
+      <h2>{book.title}</h2><p>{book.authors.join('، ')}</p>
+      <p>{[book.categories.join('، '), year, book.language, book.format, access[book.access_policy]].filter(Boolean).join(' · ')}</p>
+      <p>{book.description}</p>
+      {book.publishers.length > 0 && <p>ناشر: {book.publishers.join('، ')}</p>}
+      {book.isbn && <p>شابک: <bdi>{book.isbn}</bdi></p>}
+      {book.edition_number && <p>ویرایش: {book.edition_number}</p>}
+      {book.printing_number && <p>چاپ: {book.printing_number}</p>}
+      <p>{book.keywords.join('، ')}</p>
+    </dialog>
+  </article>
+}
+
+export function CatalogPage() {
+  const { session } = useAuth()
+  return <Catalog key={`${session?.user.id}:${session?.user.role.code}`} />
+}
+
+function Catalog() {
+  const request = useRequest()
+  const [page, setPage] = useState(1)
+  const [attempt, retry] = useState(0)
+  const [shelf, setShelf] = useState<Shelf>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    async function load() {
+      try {
+        const result = await request(page === 1 ? endpoint : `${endpoint}?page=${page}`, { signal })
+        if (!result.ok) {
+          if (!signal.aborted) setError(result.status === 403 ? 'مجوز مشاهده ندارید.' : 'خطای سرور در دریافت فهرست کتاب‌ها.')
+          return
+        }
+        const data = await result.json()
+        if (!signal.aborted) setShelf(data)
+      } catch {
+        if (!signal.aborted) setError('اتصال به کتابخانه برقرار نشد.')
+      }
+    }
+    void load()
+    return () => controller.abort()
+  }, [page, attempt, request])
+
+  function move(link: string | null) {
+    if (!link) return
+    setShelf(undefined)
+    setPage(Number(new URL(link, window.location.origin).searchParams.get('page') || 1))
+    window.scrollTo(0, 0)
+  }
+  return <main className="stacks">
+    <header className="shelf-title"><Library /><h1>فهرست کتاب‌ها</h1>
+      {shelf && <span>{shelf.count.toLocaleString('fa')} کتاب</span>}
+    </header>
+    {error ? <div className="shelf-state" role="alert"><p>{error}</p><button onClick={() => { setError(''); retry(attempt + 1) }}>تلاش دوباره</button></div>
+      : !shelf ? <p className="shelf-state" role="status">در حال بارگذاری کتاب‌ها...</p>
+      : !shelf.results.length ? <div className="shelf-state" role="status"><BookOpen size={44} /><p>هنوز کتابی ثبت نشده است.</p></div>
+      : <section className="book-grid">{shelf.results.map(book => <BookCard key={book.id} book={book} />)}</section>}
+    {shelf && (shelf.next || shelf.previous) && <nav className="pages" aria-label="صفحه‌بندی">
+      <button disabled={!shelf.previous} onClick={() => move(shelf.previous)}><ChevronRight />قبلی</button>
+      صفحهٔ {page.toLocaleString('fa')}
+      <button disabled={!shelf.next} onClick={() => move(shelf.next)}>بعدی<ChevronLeft /></button>
+    </nav>}
+  </main>
+}
