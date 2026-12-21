@@ -1,4 +1,5 @@
 import { validFile } from './catalog'
+import { bookMessages } from './book-api'
 
 export const limits: Record<string, number> = {
   title: 255, author: 255, category: 255, language: 50, publisher: 255, isbn: 20,
@@ -70,7 +71,7 @@ async function validEpub(file: File) {
 }
 
 export async function fileProblem(file: File, cover: boolean) {
-  const problem = cover ? 'تصویر معتبر JPEG، PNG یا WebP انتخاب کنید.' : 'فایل PDF یا EPUB معتبر انتخاب کنید.'
+  const problem = cover ? 'تصویر معتبر JPEG، PNG یا WebP انتخاب کنید.' : bookMessages.format
   try {
     if (cover) {
       const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer())

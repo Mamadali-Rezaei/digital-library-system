@@ -1,9 +1,10 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { BookPlus, FileUp, ImagePlus, Library, ScrollText, Trash2 } from 'lucide-react'
 import { useAuth } from '../components/useAuth'
 import { access, calendars, canCreate } from '../services/catalog'
 import { fileProblem, maxima, prepareBook } from '../services/book-validation'
+import { bookMessages, createBook } from '../services/book-api'
 
 function Upload({ cover = false, error, onProblem }: {
   cover?: boolean; error?: string; onProblem: (name: string, message: string) => void
@@ -17,7 +18,7 @@ function Upload({ cover = false, error, onProblem }: {
     onProblem(name, '')
     if (!next) return
     const problem = await fileProblem(next, cover)
-    if (input.current?.files?.[0] === next) onProblem(name, problem)
+    if (problem && input.current?.files?.[0] === next) onProblem(name, problem)
   }
   return <div className="upload-box">
     <label>{cover ? <ImagePlus /> : <FileUp />}{label} {!cover && '*'}
@@ -39,11 +40,19 @@ function Upload({ cover = false, error, onProblem }: {
 
 export function NewResourcePage() {
   const { session } = useAuth()
-  if (!canCreate(session)) return <main className="stacks shelf-state"><p role="alert">مجوز ثبت منبع ندارید.</p><Link to="/catalog">بازگشت به فهرست</Link></main>
+  const [startedSignedIn] = useState(Boolean(session))
+  if (!canCreate(session)) return <main className="stacks shelf-state">
+    <p role="alert">{!session && startedSignedIn ? bookMessages.expired : session ? bookMessages.denied : 'مجوز ثبت منبع ندارید.'}</p>
+    {!session && <p><Link to="/login">ورود به حساب</Link></p>}
+    <Link to="/catalog">بازگشت به فهرست</Link>
+  </main>
   return <BookForm key={session?.user.id} />
 }
 
 function BookForm() {
+  const { session, authenticatedFetch } = useAuth()
+  const navigate = useNavigate()
+  const submitting = useRef(false)
   const [year, setYear] = useState('')
   const [policy, setPolicy] = useState('')
   const [pending, setPending] = useState(false)
@@ -57,25 +66,40 @@ function BookForm() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (pending) return
+    if (submitting.current || !canCreate(session)) return
     const form = event.currentTarget
     const { data, errors: issues } = prepareBook(form)
+    submitting.current = true
     setPending(true)
     setMessage('')
-    for (const name of ['file', 'cover_image']) {
-      const file = data.get(name)
-      if (!(file instanceof File)) continue
-      const problem = await fileProblem(file, name === 'cover_image')
-      if (problem) issues[name] = problem
-    }
-    setPending(false)
-    setErrors(issues)
-    if (Object.keys(issues).length) {
+    setErrors({})
+    try {
+      for (const name of ['file', 'cover_image']) {
+        const file = data.get(name)
+        if (!(file instanceof File)) continue
+        const problem = await fileProblem(file, name === 'cover_image')
+        if (problem) issues[name] = problem
+      }
+      if (!form.isConnected) return
+      const failure = Object.keys(issues).length
+        ? { message: bookMessages.invalid, fields: issues }
+        : await createBook(authenticatedFetch, data)
+      if (!form.isConnected) return
+      if (!failure) {
+        const published = data.get('publication_status') === 'PUBLISHED'
+        form.reset()
+        navigate('/catalog', { replace: true, state: { notice: published
+          ? 'کتاب با موفقیت ثبت شد.'
+          : 'کتاب با موفقیت ثبت شد. فقط کتاب‌های منتشرشده در فهرست نمایش داده می‌شوند.' } })
+        return
+      }
+      setErrors(failure.fields)
+      setMessage(failure.message)
       requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid=true]')?.focus())
-      return
+    } finally {
+      submitting.current = false
+      setPending(false)
     }
-    // Future multipart submission uses data, including the original File objects.
-    setMessage('ثبت نهایی هنوز فعال نیست. اطلاعاتی ارسال یا ذخیره نشد.')
   }
 
   function field(name: string, label: string, required = false, choices?: Record<string, string>) {
@@ -121,10 +145,10 @@ function BookForm() {
         <Upload error={errors.file} onProblem={updateProblem} />
         <Upload cover error={errors.cover_image} onProblem={updateProblem} />
       </fieldset>
-      {message && <p role="status">{message}</p>}
+      {message && <p className="form-error" role="alert">{message}</p>}
       <div className="entry-actions">
-        <button type="submit" disabled={pending}><BookPlus />{pending ? 'در حال بررسی…' : 'بررسی اطلاعات کتاب'}</button>
-        <Link to="/catalog">انصراف</Link>
+        <button type="submit" disabled={pending}><BookPlus />{pending ? 'در حال ثبت کتاب…' : 'ثبت کتاب'}</button>
+        {pending ? <span role="status">لطفاً صبر کنید.</span> : <Link to="/catalog">انصراف</Link>}
       </div>
     </form>
   </main>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { BookOpen, ChevronLeft, ChevronRight, Library, X } from 'lucide-react'
 import { useAuth } from '../components/useAuth'
 import fallback from '../assets/default-cover.jpg'
@@ -68,6 +69,7 @@ export function CatalogPage() {
 
 function Catalog({ signedOut }: { signedOut: boolean }) {
   const request = useRequest()
+  const notice = (useLocation().state as { notice?: string } | null)?.notice
   const [page, setPage] = useState(1)
   const [attempt, retry] = useState(0)
   const [shelf, setShelf] = useState<Shelf>()
@@ -98,6 +100,7 @@ function Catalog({ signedOut }: { signedOut: boolean }) {
     <header className="shelf-title"><Library /><h1>فهرست کتاب‌ها</h1>
       {shelf && <span>{shelf.count.toLocaleString('fa')} کتاب</span>}
     </header>
+    {notice && <p className="form-notice" role="status">{notice}</p>}
     {signedOut && <p role="status">برای مشاهده کتاب‌های غیرعمومی دوباره وارد شوید.</p>}
     {error ? <div className="shelf-state" role="alert"><p>{error}</p><button onClick={() => { setError(''); retry(attempt + 1) }}>تلاش دوباره</button></div>
       : !shelf ? <p className="shelf-state" role="status">در حال بارگذاری کتاب‌ها...</p>
