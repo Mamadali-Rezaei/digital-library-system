@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronRight, Library, X } from 'lucide-react'
 import { useAuth } from '../components/useAuth'
 import fallback from '../assets/default-cover.jpg'
-import { access, calendars, endpoint, guestFetch, type Book, type Shelf } from '../services/catalog'
+import { access, calendars, CatalogError, endpoint, fetchShelf, guestFetch, pageSize, type Book, type Shelf } from '../services/catalog'
 
 function useRequest() {
   const { session, authenticatedFetch } = useAuth()
@@ -71,27 +71,21 @@ function Catalog() {
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    async function load() {
-      try {
-        const result = await request(page === 1 ? endpoint : `${endpoint}?page=${page}`, { signal })
-        if (!result.ok) {
-          if (!signal.aborted) setError(result.status === 403 ? 'مجوز مشاهده ندارید.' : 'خطای سرور در دریافت فهرست کتاب‌ها.')
-          return
-        }
-        const data = await result.json()
+    // Let StrictMode clean up its first effect before starting network I/O.
+    queueMicrotask(() => {
+      if (signal.aborted) return
+      fetchShelf(request, page, signal).then(data => {
         if (!signal.aborted) setShelf(data)
-      } catch {
-        if (!signal.aborted) setError('اتصال به کتابخانه برقرار نشد.')
-      }
-    }
-    void load()
+      }).catch(reason => {
+        if (!signal.aborted) setError(reason instanceof CatalogError ? reason.message : 'اتصال به کتابخانه برقرار نشد.')
+      })
+    })
     return () => controller.abort()
   }, [page, attempt, request])
 
-  function move(link: string | null) {
-    if (!link) return
+  function move(nextPage: number) {
     setShelf(undefined)
-    setPage(Number(new URL(link, window.location.origin).searchParams.get('page') || 1))
+    setPage(nextPage)
     window.scrollTo(0, 0)
   }
   return <main className="stacks">
@@ -103,9 +97,9 @@ function Catalog() {
       : !shelf.results.length ? <div className="shelf-state" role="status"><BookOpen size={44} /><p>هنوز کتابی ثبت نشده است.</p></div>
       : <section className="book-grid">{shelf.results.map(book => <BookCard key={book.id} book={book} />)}</section>}
     {shelf && (shelf.next || shelf.previous) && <nav className="pages" aria-label="صفحه‌بندی">
-      <button disabled={!shelf.previous} onClick={() => move(shelf.previous)}><ChevronRight />قبلی</button>
-      صفحهٔ {page.toLocaleString('fa')}
-      <button disabled={!shelf.next} onClick={() => move(shelf.next)}>بعدی<ChevronLeft /></button>
+      <button disabled={!shelf.previous} onClick={() => move(page - 1)}><ChevronRight />قبلی</button>
+      <span>صفحهٔ {page.toLocaleString('fa')} از {Math.ceil(shelf.count / pageSize).toLocaleString('fa')}</span>
+      <button disabled={!shelf.next} onClick={() => move(page + 1)}>بعدی<ChevronLeft /></button>
     </nav>}
   </main>
 }
