@@ -37,7 +37,7 @@
 .book-card dialog { width:min(92%,32rem); background:white; color:var(--color-primary); padding:1.6rem; }
 .book-card dialog::backdrop { background:#122f41a6; }
 .book-card dialog button { margin-right:auto; padding:.35rem; }
-.pages { justify-content:center; margin:2rem auto; gap:1rem; }
+.pages { justify-content:center; margin:2rem auto; gap:1rem; flex-wrap:wrap; }
 .entry { max-width:55rem; }
 .entry form { padding:clamp(1rem,4vw,2.4rem); }
 .entry fieldset { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.25rem; border:none; min-width:0; padding:0; margin:0; }
