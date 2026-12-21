@@ -51,7 +51,12 @@
 .upload-box { padding:1rem; border:1px dashed #6ba59c; border-radius:1rem; background:#edf7f6; overflow-wrap:anywhere; }
 .upload-box input { font-size:.75rem; }
 .upload-box button { margin-top:.5rem; font-size:.8rem; width:100%; }
-.entry button[type=submit] { margin:1.6rem auto 0; width:min(100%,21rem); }
+.entry-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:1rem; margin-top:1.6rem; }
+.entry-actions a { padding:.7rem 1rem; color:var(--color-button-hover); }
+.entry :focus-visible { outline:2px solid var(--color-primary); outline-offset:3px; }
+.entry label,.entry .upload-box { min-width:0; grid-template-columns:minmax(0,1fr); }
+.entry .upload-box p { font-size:.85rem; overflow-wrap:anywhere; }
+.entry .shelf-title { flex-wrap:wrap; }
 @media (max-width:65rem) {
   .site-header__nav { flex-wrap:wrap; justify-content:space-between; width:100%; }
   .site-header { flex-wrap:wrap; padding-block:.8rem; }
@@ -59,6 +64,7 @@
 @media (max-width:48rem) {
   .book-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .entry fieldset { grid-template-columns:minmax(0,1fr); gap:.9rem; }
+  .entry :is(input:not([type=file]),textarea,select) { font-size:1rem; }
   .book-search { order:3; width:100%; }
   .book-card { padding:.35rem; border-radius:1rem; }
   .book-info { padding:.6rem .25rem .25rem; font-size:.8rem; }
