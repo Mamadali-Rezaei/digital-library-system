@@ -2,19 +2,24 @@
 import csv
 
 from django.contrib import admin
+from django.db import models
+from django.db.models import Exists, OuterRef, Q
 from django.http import HttpResponse
 from django.utils.html import format_html
 
 from .models import (
-    Resource,
-    ResourceAuthor,
     Edition,
     EditionPublisher,
+    EditionTranslator,
     FileVersion,
+    Resource,
+    ResourceAuthor,
 )
 
 
 def can_manage_resources(user):
+    """بررسی دسترسی مدیر کتابخانه به بخش مدیریت منابع."""
+
     if not user.is_authenticated or not user.is_staff:
         return False
 
@@ -30,6 +35,7 @@ def can_manage_resources(user):
 
 
 class ResourceAdminMixin:
+    """محدود کردن دسترسی پنل مدیریت به مدیر سیستم و کتابدار."""
 
     def has_module_permission(self, request):
         return can_manage_resources(request.user)
@@ -44,10 +50,23 @@ class ResourceAdminMixin:
         return can_manage_resources(request.user)
 
     def has_delete_permission(self, request, obj=None):
-        # حذف دائمی از پنل مجاز نیست.
+        # حذف دائمی از پنل مدیریت مجاز نیست.
+        # برای حذف اطلاعات فقط از عملیات حذف نرم استفاده می‌کنیم.
         return False
 
 
+def _safe_csv_value(value):
+    """جلوگیری از اجرای ناخواسته فرمول هنگام باز کردن فایل CSV."""
+
+    value = str(value) if value is not None else ""
+
+    if value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return f"'{value}"
+
+    return value
+
+
+@admin.action(description="خروجی گرفتن از اطلاعات انتخاب‌شده (CSV)")
 def export_selected_csv(modeladmin, request, queryset):
     response = HttpResponse(
         content_type="text/csv; charset=utf-8"
@@ -56,29 +75,28 @@ def export_selected_csv(modeladmin, request, queryset):
         'attachment; filename="selected_records.csv"'
     )
 
-    # BOM برای نمایش صحیح حروف فارسی در Excel
+    # برای نمایش صحیح حروف فارسی در نرم‌افزارهای صفحه‌گسترده
     response.write("\ufeff")
 
     writer = csv.writer(response)
+    fields = modeladmin.model._meta.fields
 
     writer.writerow(
-        [field.name for field in modeladmin.model._meta.fields]
+        [field.name for field in fields]
     )
 
     for obj in queryset:
         writer.writerow(
             [
-                getattr(obj, field.name)
-                for field in modeladmin.model._meta.fields
+                _safe_csv_value(getattr(obj, field.name))
+                for field in fields
             ]
         )
 
     return response
 
 
-export_selected_csv.short_description = "Export selected records to CSV"
-
-
+@admin.action(description="حذف نرم منابع انتخاب‌شده")
 def soft_delete_resources(modeladmin, request, queryset):
     updated = queryset.filter(is_deleted=False).update(
         is_deleted=True
@@ -86,13 +104,11 @@ def soft_delete_resources(modeladmin, request, queryset):
 
     modeladmin.message_user(
         request,
-        f"{updated} resource(s) soft-deleted successfully."
+        f"{updated} منبع با موفقیت حذف نرم شد."
     )
 
 
-soft_delete_resources.short_description = "Soft-delete selected resources"
-
-
+@admin.action(description="بازیابی منابع انتخاب‌شده")
 def restore_resources(modeladmin, request, queryset):
     updated = queryset.filter(is_deleted=True).update(
         is_deleted=False
@@ -100,13 +116,11 @@ def restore_resources(modeladmin, request, queryset):
 
     modeladmin.message_user(
         request,
-        f"{updated} resource(s) restored successfully."
+        f"{updated} منبع با موفقیت بازیابی شد."
     )
 
 
-restore_resources.short_description = "Restore selected resources"
-
-
+@admin.action(description="حذف نرم ویرایش‌های انتخاب‌شده")
 def soft_delete_editions(modeladmin, request, queryset):
     updated = queryset.filter(is_deleted=False).update(
         is_deleted=True
@@ -114,13 +128,11 @@ def soft_delete_editions(modeladmin, request, queryset):
 
     modeladmin.message_user(
         request,
-        f"{updated} edition(s) soft-deleted successfully."
+        f"{updated} ویرایش با موفقیت حذف نرم شد."
     )
 
 
-soft_delete_editions.short_description = "Soft-delete selected editions"
-
-
+@admin.action(description="بازیابی ویرایش‌های انتخاب‌شده")
 def restore_editions(modeladmin, request, queryset):
     updated = queryset.filter(is_deleted=True).update(
         is_deleted=False
@@ -128,52 +140,74 @@ def restore_editions(modeladmin, request, queryset):
 
     modeladmin.message_user(
         request,
-        f"{updated} edition(s) restored successfully."
+        f"{updated} ویرایش با موفقیت بازیابی شد."
     )
 
 
-restore_editions.short_description = "Restore selected editions"
-
-
+@admin.action(description="حذف نرم نسخه‌های فایل انتخاب‌شده")
 def soft_delete_file_versions(modeladmin, request, queryset):
-    # نسخه جاری را نمی‌توان حذف نرم کرد؛
-    # ابتدا باید نسخه دیگری جایگزین آن شود.
-    eligible = queryset.filter(
-        is_deleted=False,
-        is_current=False,
+    # نسخه‌های قدیمی همیشه قابل حذف نرم هستند.
+    # نسخه جاری فقط در صورت حذف ویرایش یا منبع والد قابل حذف است.
+    eligible_condition = (
+        Q(is_current=False)
+        | Q(edition__is_deleted=True)
+        | Q(edition__resource__is_deleted=True)
     )
+
+    eligible = queryset.filter(
+        is_deleted=False
+    ).filter(eligible_condition)
 
     updated = eligible.update(is_deleted=True)
+
+    skipped = queryset.filter(
+        is_deleted=False
+    ).exclude(eligible_condition).count()
 
     modeladmin.message_user(
         request,
         (
-            f"{updated} file version(s) soft-deleted. "
-            "Current versions were not deleted."
+            f"{updated} نسخه فایل حذف نرم شد. "
+            f"{skipped} نسخه جاری به دلیل فعال بودن ویرایش و منبع والد حذف نشد."
         )
     )
 
 
-soft_delete_file_versions.short_description = (
-    "Soft-delete selected non-current file versions"
-)
-
-
+@admin.action(description="بازیابی نسخه‌های فایل انتخاب‌شده")
 def restore_file_versions(modeladmin, request, queryset):
-    updated = queryset.filter(
-        is_deleted=True,
-        is_current=False,
-    ).update(is_deleted=False)
+    # بررسی می‌کنیم که برای ویرایش، نسخه جاری فعال دیگری وجود نداشته باشد.
+    active_current_version = FileVersion.objects.filter(
+        edition_id=OuterRef("edition_id"),
+        is_current=True,
+        is_deleted=False,
+    ).exclude(
+        pk=OuterRef("pk")
+    )
+
+    # نسخه‌های قدیمی در هر شرایطی قابل بازیابی‌اند.
+    # نسخه جاری فقط در صورت نبود نسخه جاری فعال دیگر بازیابی می‌شود.
+    eligible_condition = (
+        Q(is_current=False)
+        | ~Exists(active_current_version)
+    )
+
+    eligible = queryset.filter(
+        is_deleted=True
+    ).filter(eligible_condition)
+
+    updated = eligible.update(is_deleted=False)
+
+    skipped = queryset.filter(
+        is_deleted=True
+    ).exclude(eligible_condition).count()
 
     modeladmin.message_user(
         request,
-        f"{updated} file version(s) restored."
+        (
+            f"{updated} نسخه فایل بازیابی شد. "
+            f"{skipped} نسخه به دلیل وجود نسخه جاری فعال برای همان ویرایش بازیابی نشد."
+        )
     )
-
-
-restore_file_versions.short_description = (
-    "Restore selected file versions"
-)
 
 
 @admin.register(Resource)
@@ -182,21 +216,12 @@ class ResourceAdmin(ResourceAdminMixin, admin.ModelAdmin):
     list_display = (
         "title",
         "resource_type",
-        "publication_status",
-        "access_policy",
-        "language",
-        "publication_year_display",
         "concurrency_version",
         "is_deleted",
     )
 
     list_filter = (
         "resource_type",
-        "publication_status",
-        "access_policy",
-        "language",
-        "publication_year",
-        "calendar_type",
         "is_deleted",
         "created_at",
     )
@@ -211,12 +236,8 @@ class ResourceAdmin(ResourceAdminMixin, admin.ModelAdmin):
         "editions__publishers__name",
     )
 
-    ordering = (
-        "title",
-    )
-
+    ordering = ("title",)
     date_hierarchy = "created_at"
-
     list_per_page = 25
 
     list_select_related = (
@@ -234,17 +255,6 @@ class ResourceAdmin(ResourceAdminMixin, admin.ModelAdmin):
         restore_resources,
         export_selected_csv,
     )
-
-    @admin.display(description="Publication year")
-    def publication_year_display(self, obj):
-        if obj.publication_year is None:
-            return "-"
-
-        return format_html(
-            "{} ({})",
-            obj.publication_year,
-            obj.get_calendar_type_display(),
-        )
 
     def get_queryset(self, request):
         return super().get_queryset(request).distinct()
@@ -264,15 +274,8 @@ class ResourceAuthorAdmin(ResourceAdminMixin, admin.ModelAdmin):
         "author__name",
     )
 
-    list_filter = (
-        "author",
-    )
-
-    ordering = (
-        "resource",
-        "author_order",
-    )
-
+    list_filter = ("author",)
+    ordering = ("resource", "author_order")
     list_per_page = 25
 
     list_select_related = (
@@ -294,12 +297,16 @@ class EditionAdmin(ResourceAdminMixin, admin.ModelAdmin):
         "edition_number",
         "printing_number",
         "publication_year_display",
+        "language",
+        "access_policy",
         "publication_status",
         "is_deleted",
     )
 
     list_filter = (
         "publication_status",
+        "access_policy",
+        "language",
         "publication_year",
         "calendar_type",
         "is_deleted",
@@ -313,6 +320,7 @@ class EditionAdmin(ResourceAdminMixin, admin.ModelAdmin):
         "printing_number",
         "library_edition_number",
         "publishers__name",
+        "translators__name",
     )
 
     ordering = (
@@ -336,7 +344,7 @@ class EditionAdmin(ResourceAdminMixin, admin.ModelAdmin):
         export_selected_csv,
     )
 
-    @admin.display(description="Publication year")
+    @admin.display(description="سال انتشار")
     def publication_year_display(self, obj):
         if obj.publication_year is None:
             return "-"
@@ -365,10 +373,7 @@ class EditionPublisherAdmin(ResourceAdminMixin, admin.ModelAdmin):
         "edition__isbn",
     )
 
-    list_filter = (
-        "publisher",
-    )
-
+    list_filter = ("publisher",)
     list_per_page = 25
 
     list_select_related = (
@@ -382,11 +387,40 @@ class EditionPublisherAdmin(ResourceAdminMixin, admin.ModelAdmin):
     )
 
 
+@admin.register(EditionTranslator)
+class EditionTranslatorAdmin(ResourceAdminMixin, admin.ModelAdmin):
+
+    list_display = (
+        "edition",
+        "translator",
+        "translator_order",
+    )
+
+    search_fields = (
+        "edition__resource__title",
+        "translator__name",
+    )
+
+    list_filter = ("translator",)
+    ordering = ("edition", "translator_order")
+    list_per_page = 25
+
+    list_select_related = (
+        "edition",
+        "translator",
+        "edition__resource",
+    )
+
+    actions = (
+        export_selected_csv,
+    )
+
+
 @admin.register(FileVersion)
 class FileVersionAdmin(ResourceAdminMixin, admin.ModelAdmin):
 
     list_display = (
-        "resource",
+        "edition",
         "version_number",
         "is_current",
         "processing_status",
@@ -406,23 +440,24 @@ class FileVersionAdmin(ResourceAdminMixin, admin.ModelAdmin):
     )
 
     search_fields = (
-        "resource__title",
+        "edition__resource__title",
+        "edition__isbn",
         "file_hash",
         "created_by__username",
         "version_number",
     )
 
     ordering = (
-        "resource",
+        "edition",
         "-version_number",
     )
 
     date_hierarchy = "created_at"
-
     list_per_page = 25
 
     list_select_related = (
-        "resource",
+        "edition",
+        "edition__resource",
         "created_by",
     )
 
@@ -439,18 +474,19 @@ class FileVersionAdmin(ResourceAdminMixin, admin.ModelAdmin):
         export_selected_csv,
     )
 
-    @admin.display(description="File type")
+    @admin.display(description="نوع فایل")
     def file_type_display(self, obj):
         if not obj.file:
             return "-"
 
         name = obj.file.name
+
         if "." not in name:
-            return "Unknown"
+            return "نامشخص"
 
         return name.rsplit(".", 1)[-1].upper()
 
-    @admin.display(description="File size")
+    @admin.display(description="حجم فایل")
     def file_size_display(self, obj):
         if not obj.file:
             return "-"
@@ -458,15 +494,15 @@ class FileVersionAdmin(ResourceAdminMixin, admin.ModelAdmin):
         try:
             size = obj.file.size
         except (OSError, ValueError):
-            return "Unavailable"
+            return "نامشخص"
 
         if size < 1024:
-            return f"{size} B"
+            return f"{size} بایت"
 
         if size < 1024 ** 2:
-            return f"{size / 1024:.2f} KB"
+            return f"{size / 1024:.2f} کیلوبایت"
 
         if size < 1024 ** 3:
-            return f"{size / (1024 ** 2):.2f} MB"
+            return f"{size / (1024 ** 2):.2f} مگابایت"
 
-        return f"{size / (1024 ** 3):.2f} GB"
+        return f"{size / (1024 ** 3):.2f} گیگابایت"

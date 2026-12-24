@@ -143,6 +143,28 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 
+# مسیر ذخیره‌سازی خصوصی فایل‌های کتابخانه
+PRIVATE_MEDIA_ROOT = Path(
+    os.getenv(
+        "PRIVATE_MEDIA_ROOT",
+        str(BASE_DIR.parent.parent / "private_media")
+    )
+)
+
+# تنظیم فضای ذخیره‌سازی فایل‌ها
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "OPTIONS": {
+            "location": PRIVATE_MEDIA_ROOT,
+        },
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
+
+
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
