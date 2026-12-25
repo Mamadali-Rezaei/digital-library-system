@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { BookOpen, ChevronLeft, ChevronRight, Library, X } from 'lucide-react'
 import { useAuth } from '../components/useAuth'
 import fallback from '../assets/default-cover.jpg'
-import { access, calendars, endpoint, guestFetch, type Book, type Shelf } from '../services/catalog'
+import { access, calendars, CatalogError, endpoint, fetchShelf, guestFetch, type Book, type Shelf } from '../services/catalog'
 
 function useRequest() {
   const { session, authenticatedFetch } = useAuth()
@@ -16,7 +17,10 @@ function Cover({ book }: { book: Book }) {
     if (!book.cover_image) return
     const controller = new AbortController()
     let url: string | undefined
-    request(`${endpoint}${book.id}/cover/`, { signal: controller.signal })
+    Promise.resolve().then(() => {
+      controller.signal.throwIfAborted()
+      return request(`${endpoint}${book.id}/cover/`, { signal: controller.signal })
+    })
       .then(async response => {
         if (!response.ok) return
         const blob = await response.blob()
@@ -59,11 +63,13 @@ function BookCard({ book }: { book: Book }) {
 
 export function CatalogPage() {
   const { session } = useAuth()
-  return <Catalog key={`${session?.user.id}:${session?.user.role.code}`} />
+  const [startedSignedIn] = useState(Boolean(session))
+  return <Catalog key={`${session?.user.id}:${session?.user.role.code}`} signedOut={startedSignedIn && !session} />
 }
 
-function Catalog() {
+function Catalog({ signedOut }: { signedOut: boolean }) {
   const request = useRequest()
+  const notice = (useLocation().state as { notice?: string } | null)?.notice
   const [page, setPage] = useState(1)
   const [attempt, retry] = useState(0)
   const [shelf, setShelf] = useState<Shelf>()
@@ -73,38 +79,36 @@ function Catalog() {
     const { signal } = controller
     async function load() {
       try {
-        const result = await request(page === 1 ? endpoint : `${endpoint}?page=${page}`, { signal })
-        if (!result.ok) {
-          if (!signal.aborted) setError(result.status === 403 ? 'مجوز مشاهده ندارید.' : 'خطای سرور در دریافت فهرست کتاب‌ها.')
-          return
-        }
-        const data = await result.json()
+        const data = await fetchShelf(request, page, signal)
         if (!signal.aborted) setShelf(data)
-      } catch {
-        if (!signal.aborted) setError('اتصال به کتابخانه برقرار نشد.')
+      } catch (cause) {
+        if (!signal.aborted) setError(cause instanceof CatalogError
+          ? cause.message : 'اتصال به کتابخانه برقرار نشد.')
       }
     }
-    void load()
+    queueMicrotask(() => { if (!signal.aborted) void load() })
     return () => controller.abort()
   }, [page, attempt, request])
 
-  function move(link: string | null) {
-    if (!link) return
+  function move(target: number | null) {
+    if (!target) return
     setShelf(undefined)
-    setPage(Number(new URL(link, window.location.origin).searchParams.get('page') || 1))
+    setPage(target)
     window.scrollTo(0, 0)
   }
   return <main className="stacks">
     <header className="shelf-title"><Library /><h1>فهرست کتاب‌ها</h1>
       {shelf && <span>{shelf.count.toLocaleString('fa')} کتاب</span>}
     </header>
+    {notice && <p className="form-notice" role="status">{notice}</p>}
+    {signedOut && <p role="status">برای مشاهده کتاب‌های غیرعمومی دوباره وارد شوید.</p>}
     {error ? <div className="shelf-state" role="alert"><p>{error}</p><button onClick={() => { setError(''); retry(attempt + 1) }}>تلاش دوباره</button></div>
       : !shelf ? <p className="shelf-state" role="status">در حال بارگذاری کتاب‌ها...</p>
       : !shelf.results.length ? <div className="shelf-state" role="status"><BookOpen size={44} /><p>هنوز کتابی ثبت نشده است.</p></div>
       : <section className="book-grid">{shelf.results.map(book => <BookCard key={book.id} book={book} />)}</section>}
-    {shelf && (shelf.next || shelf.previous) && <nav className="pages" aria-label="صفحه‌بندی">
+    {shelf && shelf.totalPages > 1 && <nav className="pages" aria-label="صفحه‌بندی">
       <button disabled={!shelf.previous} onClick={() => move(shelf.previous)}><ChevronRight />قبلی</button>
-      صفحهٔ {page.toLocaleString('fa')}
+      صفحهٔ {page.toLocaleString('fa')} از {shelf.totalPages.toLocaleString('fa')}
       <button disabled={!shelf.next} onClick={() => move(shelf.next)}>بعدی<ChevronLeft /></button>
     </nav>}
   </main>

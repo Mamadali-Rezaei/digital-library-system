@@ -1,93 +1,133 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { BookPlus, FileUp, ImagePlus, Library, ScrollText, Trash2 } from 'lucide-react'
 import { useAuth } from '../components/useAuth'
-import { access, calendars, canCreate, endpoint, validFile } from '../services/catalog'
+import { access, calendars, canCreate } from '../services/catalog'
+import { fileProblem, maxima, prepareBook } from '../services/book-validation'
+import { bookMessages, createBook } from '../services/book-api'
 
-function Upload({ cover = false, error }: { cover?: boolean; error?: string }) {
+function Upload({ cover = false, error, onProblem }: {
+  cover?: boolean; error?: string; onProblem: (name: string, message: string) => void
+}) {
   const [file, choose] = useState<File>()
   const input = useRef<HTMLInputElement>(null)
   const label = cover ? 'تصویر جلد' : 'فایل کتاب'
+  const name = cover ? 'cover_image' : 'file'
+  async function select(next?: File) {
+    choose(next)
+    onProblem(name, '')
+    if (!next) return
+    const problem = await fileProblem(next, cover)
+    if (problem && input.current?.files?.[0] === next) onProblem(name, problem)
+  }
   return <div className="upload-box">
     <label>{cover ? <ImagePlus /> : <FileUp />}{label} {!cover && '*'}
       <small>{cover ? 'JPG · PNG · WEBP' : 'PDF · EPUB'}</small>
-      <input ref={input} type="file" name={cover ? 'cover_image' : 'file'} required={!cover}
+      <input ref={input} type="file" name={name} required={!cover}
+        aria-invalid={Boolean(error)} aria-describedby={error ? `${name}-error` : undefined}
         accept={cover ? '.png,.jpg,.jpeg,.webp' : '.pdf,.epub'} aria-label={label}
-        onChange={event => choose(event.target.files?.[0])} />
+        onChange={event => void select(event.target.files?.[0])} />
     </label>
-    {file && <button type="button" aria-label={`حذف ${label}`} onClick={() => {
+    {file && <><p dir="auto">{file.name} · <bdi>{file.size.toLocaleString('fa')} بایت</bdi></p>
+    <button type="button" aria-label={`حذف ${label}`} onClick={() => {
       if (input.current) input.current.value = ''
-      choose(undefined)
-    }}><bdi>{file.name} · {(file.size / 1024).toFixed(1)} KB</bdi><Trash2 size={16} /></button>}
-    {error && <small className="field-problem">{error}</small>}
+      void select()
+      input.current?.focus()
+    }}><Trash2 size={16} /> حذف فایل</button></>}
+    {error && <small role="alert" id={`${name}-error`} className="field-problem">{error}</small>}
   </div>
 }
 
 export function NewResourcePage() {
+  const { session } = useAuth()
+  const [startedSignedIn] = useState(Boolean(session))
+  if (!canCreate(session)) return <main className="stacks shelf-state">
+    <p role="alert">{!session && startedSignedIn ? bookMessages.expired : session ? bookMessages.denied : 'مجوز ثبت منبع ندارید.'}</p>
+    {!session && <p><Link to="/login">ورود به حساب</Link></p>}
+    <Link to="/catalog">بازگشت به فهرست</Link>
+  </main>
+  return <BookForm key={session?.user.id} />
+}
+
+function BookForm() {
   const { session, authenticatedFetch } = useAuth()
+  const navigate = useNavigate()
+  const submitting = useRef(false)
   const [year, setYear] = useState('')
   const [policy, setPolicy] = useState('')
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
-  const [saved, setSaved] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const lock = useRef(false)
-  if (!canCreate(session)) return <main className="stacks shelf-state"><p role="alert">مجوز ثبت منبع ندارید.</p><Link to="/catalog">بازگشت به فهرست</Link></main>
-  if (saved) return <main className="stacks shelf-state"><Library /><h1 role="status">منبع با موفقیت ثبت شد.</h1><Link to="/catalog">مشاهدهٔ فهرست کتاب‌ها</Link></main>
+
+  function updateProblem(name: string, problem: string) {
+    setErrors(current => ({ ...current, [name]: problem }))
+    setMessage('')
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (lock.current || !canCreate(session)) return
-    const data = new FormData(event.currentTarget)
-    lock.current = true
+    if (submitting.current || !canCreate(session)) return
+    const form = event.currentTarget
+    const { data, errors: issues } = prepareBook(form)
+    submitting.current = true
     setPending(true)
     setMessage('')
     setErrors({})
     try {
-      for (const [key, value] of Array.from(data.entries())) {
-        if (typeof value === 'string' ? !value.trim() : !value.name) data.delete(key)
+      for (const name of ['file', 'cover_image']) {
+        const file = data.get(name)
+        if (!(file instanceof File)) continue
+        const problem = await fileProblem(file, name === 'cover_image')
+        if (problem) issues[name] = problem
       }
-      const file = data.get('file')
-      if (!(file instanceof File) || !await validFile(file)) {
-        setErrors({ file: 'فقط PDF یا EPUB معتبر پذیرفته می‌شود.' })
-        setMessage('فایل کتاب را بررسی کنید.')
+      if (!form.isConnected) return
+      const failure = Object.keys(issues).length
+        ? { message: bookMessages.invalid, fields: issues }
+        : await createBook(authenticatedFetch, data)
+      if (!form.isConnected) return
+      if (!failure) {
+        const published = data.get('publication_status') === 'PUBLISHED'
+        form.reset()
+        navigate('/catalog', { replace: true, state: { notice: published
+          ? 'کتاب با موفقیت ثبت شد.'
+          : 'کتاب با موفقیت ثبت شد. فقط کتاب‌های منتشرشده در فهرست نمایش داده می‌شوند.' } })
         return
       }
-      const response = await authenticatedFetch(endpoint, { method: 'POST', body: data })
-      if (response.status === 201) setSaved(true)
-      else if (response.status === 409) setMessage('این فایل قبلاً ثبت شده است.')
-      else if (response.status === 403) setMessage('مجوز ثبت منبع ندارید.')
-      else if (response.status === 400) {
-        const details = await response.json().catch(() => ({}))
-        const issues: Record<string, string> = {}
-        for (const [key, messages] of Object.entries(details)) {
-          const first = Array.isArray(messages) ? messages[0] : messages
-          issues[key] = typeof first === 'string' && /[آ-ی]/.test(first) ? first : 'مقدار این بخش معتبر نیست.'
-        }
-        setErrors(issues)
-        setMessage('اطلاعات مشخص‌شده را بررسی کنید.')
-      } else setMessage('خطای سرور؛ ثبت منبع تأیید نشد.')
-    } catch { setMessage('اتصال به کتابخانه برقرار نشد. ثبت منبع را بررسی کنید.') }
-    finally { lock.current = false; setPending(false) }
+      setErrors(failure.fields)
+      setMessage(failure.message)
+      requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid=true]')?.focus())
+    } finally {
+      submitting.current = false
+      setPending(false)
+    }
   }
 
   function field(name: string, label: string, required = false, choices?: Record<string, string>) {
-    const props = { name, required, 'aria-invalid': Boolean(errors[name]) }
-    const numeric = ['edition_number', 'printing_number', 'publication_year'].includes(name)
+    const props = { name, required, 'aria-invalid': Boolean(errors[name]),
+      'aria-describedby': errors[name] ? `${name}-error` : undefined }
+    const numeric = Boolean(maxima[name])
     return <label>{label}{required && ' *'}
       {choices ? <select {...props} defaultValue="" onChange={name === 'access_policy' ? e => setPolicy(e.target.value) : undefined}>
         <option value="">انتخاب کنید</option>
         {Object.entries(choices).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
-      </select> : name === 'description' ? <textarea {...props} rows={3} /> :
+      </select> : name === 'description' ? <textarea {...props} placeholder="معرفی کوتاه کتاب" rows={3} /> :
         <input {...props} dir="auto" inputMode={numeric ? 'numeric' : 'text'}
+          placeholder={name === 'language' ? 'مثلاً fa یا en' : name === 'keywords' ? 'تاریخ، ادبیات' : label}
           list={name === 'language' ? 'languages' : undefined}
           onChange={name === 'publication_year' ? e => setYear(e.target.value.trim()) : undefined} />}
-      {errors[name] && <small className="field-problem">{errors[name]}</small>}
+      {errors[name] && <small id={`${name}-error`} className="field-problem">{errors[name]}</small>}
     </label>
   }
   return <main className="stacks entry">
     <header className="shelf-title"><BookPlus /><h1>ثبت منبع جدید</h1><Link to="/catalog">فهرست کتاب‌ها</Link></header>
-    <form onSubmit={submit}>
+    <form noValidate onSubmit={submit} onChange={event => {
+      const target = event.target
+      if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement)) return
+      if (target.type !== 'file') updateProblem(target.name, '')
+      if (target.name === 'publication_year') updateProblem('calendar_type', '')
+      if (target.name === 'access_policy') updateProblem('required_plan_level', '')
+    }}>
+      <p>موارد ستاره‌دار (*) الزامی و سایر موارد اختیاری هستند.</p>
       <fieldset disabled={pending}>
         <h2><Library /> شناسنامهٔ کتاب</h2>
         {field('title', 'عنوان کتاب', true)}{field('author', 'نویسنده', true)}
@@ -102,10 +142,14 @@ export function NewResourcePage() {
         {field('edition_number', 'شماره ویرایش')}{field('printing_number', 'شماره چاپ')}
         {field('keywords', 'کلیدواژه‌ها (با ویرگول جدا کنید)')}{field('description', 'توضیحات')}
         <h2><FileUp /> فایل‌ها</h2>
-        <Upload error={errors.file} /><Upload cover error={errors.cover_image} />
+        <Upload error={errors.file} onProblem={updateProblem} />
+        <Upload cover error={errors.cover_image} onProblem={updateProblem} />
       </fieldset>
-      {message && <p role="alert">{message}</p>}
-      <button type="submit" disabled={pending}><BookPlus />{pending ? 'در حال ثبت...' : 'ثبت منبع'}</button>
+      {message && <p className="form-error" role="alert">{message}</p>}
+      <div className="entry-actions">
+        <button type="submit" disabled={pending}><BookPlus />{pending ? 'در حال ثبت کتاب…' : 'ثبت کتاب'}</button>
+        {pending ? <span role="status">لطفاً صبر کنید.</span> : <Link to="/catalog">انصراف</Link>}
+      </div>
     </form>
   </main>
 }
