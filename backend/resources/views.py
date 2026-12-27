@@ -1,99 +1,214 @@
+
+import mimetypes
 from pathlib import Path
 
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from django.http import FileResponse, Http404
-from django.shortcuts import get_object_or_404
-from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
+
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.parsers import MultiPartParser
-from rest_framework.permissions import BasePermission, SAFE_METHODS
+from rest_framework.parsers import (
+    MultiPartParser,
+    FormParser,
+    JSONParser,
+)
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Edition, FileVersion, Resource, ResourceAuthor
-from .serializers import BookUpload
+from .models import Edition, FileVersion, ResourceAuthor
+from .permissions import IsLibrarianOrSystemAdminOrReadOnly
+from .serializers import ResourceCreateSerializer
 
 
-def editor(user):
-    return user.is_authenticated and user.role.code in {'SYSTEM_ADMIN', 'LIBRARIAN'}
+class ResourcePagination(PageNumberPagination):
+    """تنظیم صفحه‌بندی فهرست منابع."""
 
-
-class CatalogPermission(BasePermission):
-    def has_permission(self, request, view):
-        return request.method in SAFE_METHODS or editor(request.user)
-
-
-def visible_books(user):
-    books = Resource.objects.filter(is_deleted=False, resource_type='BOOK', publication_status='PUBLISHED')
-    if editor(user):
-        return books
-    # No subscription entitlement or confidential grant service exists yet.
-    return books.filter(access_policy__in=['PUBLIC', 'REGISTERED'] if user.is_authenticated else ['PUBLIC'])
-
-
-published = Edition.objects.filter(is_deleted=False, publication_status='PUBLISHED').order_by('-library_edition_number')
-
-
-def metadata(book):
-    edition = next(iter(book.published_editions), None)
-    current = next(iter(book.current_files), None)
-    return {
-        'id': book.pk, 'title': book.title, 'description': book.description,
-        'authors': [link.author.name for link in book.resource_authors.all()],
-        'categories': [c.name for c in book.categories.all()],
-        'keywords': [tag.name for tag in book.tags.all()],
-        'language': book.language, 'publication_year': book.publication_year,
-        'calendar_type': book.calendar_type, 'access_policy': book.access_policy,
-        'publishers': [p.name for p in edition.publishers.all()] if edition else [],
-        'isbn': edition.isbn if edition else None,
-        'edition_number': edition.edition_number if edition else None,
-        'printing_number': edition.printing_number if edition else None,
-        'format': Path(current.file.name).suffix[1:].upper() if current else None,
-        'cover_image': reverse('resource-cover', args=[book.pk]) if edition and edition.cover_image else None,
-    }
-
-
-class BookPages(PageNumberPagination):
     page_size = 8
-    template = None
+    page_size_query_param = "page_size"
+    max_page_size = 50
 
 
-@method_decorator(never_cache, name='dispatch')
-class Catalog(APIView):
-    permission_classes = [CatalogPermission]
-    parser_classes = [MultiPartParser]
+def get_visible_editions(request):
+    """دریافت ویرایش‌هایی که کاربر مجاز به مشاهده آن‌ها است."""
+
+    editions = Edition.objects.filter(
+        is_deleted=False,
+        publication_status=Edition.PublicationStatus.PUBLISHED,
+        resource__is_deleted=False,
+    )
+
+    # منابع عمومی برای همه کاربران قابل مشاهده هستند.
+    visible_policy = Q(
+        access_policy=Edition.AccessPolicy.PUBLIC
+    )
+
+    # منابع مخصوص کاربران ثبت‌نام‌شده فقط برای کاربران واردشده قابل مشاهده‌اند.
+    if request.user.is_authenticated:
+        visible_policy |= Q(
+            access_policy=Edition.AccessPolicy.REGISTERED
+        )
+
+    # منابع اشتراکی و محرمانه تا زمان پیاده‌سازی مجوزهای اختصاصی نمایش داده نمی‌شوند.
+    return editions.filter(visible_policy)
+
+
+@method_decorator(never_cache, name="dispatch")
+class ResourceListCreateView(APIView):
+    """نمایش کاتالوگ و ثبت منبع جدید."""
+
+    permission_classes = [IsLibrarianOrSystemAdminOrReadOnly]
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser,
+    ]
 
     def get(self, request):
-        books = visible_books(request.user).order_by('-pk').prefetch_related(
-            'categories', 'tags',
-            Prefetch('resource_authors', ResourceAuthor.objects.select_related('author').order_by('author_order')),
-            Prefetch('editions', published.prefetch_related('publishers'), to_attr='published_editions'),
-            Prefetch('file_versions', FileVersion.objects.filter(is_deleted=False, is_current=True),
-                     to_attr='current_files'),
+        """دریافت فهرست ویرایش‌های منتشرشده و مجاز."""
+
+        editions = (
+            get_visible_editions(request)
+            .select_related("resource")
+            .prefetch_related(
+                "resource__categories",
+                "resource__tags",
+                Prefetch(
+                    "resource__resource_authors",
+                    queryset=ResourceAuthor.objects.select_related(
+                        "author"
+                    ).order_by("author_order"),
+                ),
+                "publishers",
+                "translators",
+                Prefetch(
+                    "file_versions",
+                    queryset=FileVersion.objects.filter(
+                        is_deleted=False,
+                        is_current=True,
+                    ),
+                ),
+            )
+            .order_by("-id")
         )
-        pages = BookPages()
-        page = pages.paginate_queryset(books, request)
-        return pages.get_paginated_response([metadata(book) for book in page])
+
+        # صفحه‌بندی نتایج برای جلوگیری از بازگرداندن حجم زیاد اطلاعات.
+        paginator = ResourcePagination()
+        page = paginator.paginate_queryset(
+            editions,
+            request,
+            view=self,
+        )
+
+        results = []
+
+        for edition in page:
+            resource = edition.resource
+
+            current_file = next(
+                iter(edition.file_versions.all()),
+                None,
+            )
+
+            file_format = None
+
+            if current_file:
+                file_format = Path(
+                    current_file.file.name
+                ).suffix.lstrip(".").upper()
+
+            results.append({
+                "resource_id": resource.pk,
+                "edition_id": edition.pk,
+                "title": resource.title,
+                "resource_description": resource.description,
+                "edition_description": edition.description,
+                "authors": [
+                    link.author.name
+                    for link in resource.resource_authors.all()
+                ],
+                "categories": [
+                    category.name
+                    for category in resource.categories.all()
+                ],
+                "tags": [
+                    tag.name
+                    for tag in resource.tags.all()
+                ],
+                "publishers": [
+                    publisher.name
+                    for publisher in edition.publishers.all()
+                ],
+                "translators": [
+                    translator.name
+                    for translator in edition.translators.all()
+                ],
+                "edition_number": edition.edition_number,
+                "printing_number": edition.printing_number,
+                "library_edition_number": edition.library_edition_number,
+                "language": edition.language,
+                "publication_year": edition.publication_year,
+                "calendar_type": edition.calendar_type,
+                "isbn": edition.isbn,
+                "access_policy": edition.access_policy,
+                "required_plan_level": edition.required_plan_level,
+                "format": file_format,
+                "has_cover": bool(edition.cover_image),
+            })
+
+        return paginator.get_paginated_response(results)
 
     def post(self, request):
-        upload = BookUpload(data=request.data)
-        upload.is_valid(raise_exception=True)
-        book = upload.save(created_by=request.user)
-        return Response({'id': book.pk, 'title': book.title}, status=201)
+        """ثبت اثر، ویرایش و فایل اولیه."""
+
+        serializer = ResourceCreateSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+
+        return Response(
+            serializer.data,
+            status=201,
+        )
 
 
-@method_decorator(never_cache, name='dispatch')
-class ResourceCover(APIView):
-    permission_classes = [CatalogPermission]
+@method_decorator(never_cache, name="dispatch")
+class ResourceCoverView(APIView):
+    """ارسال تصویر جلد ویرایش مشخص."""
 
-    def get(self, request, pk):
-        book = get_object_or_404(visible_books(request.user), pk=pk)
-        edition = published.filter(resource=book).first()
-        if not edition or not edition.cover_image:
-            raise Http404
+    permission_classes = [IsLibrarianOrSystemAdminOrReadOnly]
+
+    def get(self, request, edition_id):
+        """دریافت تصویر جلد در صورت مجاز بودن دسترسی."""
+
+        edition = (
+            get_visible_editions(request)
+            .filter(pk=edition_id)
+            .first()
+        )
+
+        # برای جلوگیری از افشای وجود منابع غیرمجاز، پاسخ ۴۰۴ برگردانده می‌شود.
+        if edition is None or not edition.cover_image:
+            raise Http404("تصویر جلد موردنظر پیدا نشد.")
+
         try:
-            return FileResponse(edition.cover_image.open('rb'))
-        except FileNotFoundError as exc:
-            raise Http404 from exc
+            image_file = edition.cover_image.open("rb")
+
+            # نوع محتوای تصویر بر اساس پسوند فایل تعیین می‌شود.
+            content_type = (
+                mimetypes.guess_type(edition.cover_image.name)[0]
+                or "application/octet-stream"
+            )
+
+            return FileResponse(
+                image_file,
+                content_type=content_type,
+            )
+
+        except FileNotFoundError as error:
+            raise Http404(
+                "فایل تصویر جلد در فضای ذخیره‌سازی پیدا نشد."
+            ) from error

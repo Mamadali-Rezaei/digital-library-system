@@ -48,6 +48,10 @@ INSTALLED_APPS = [
     'accounts',
     'resources',
     'catalog',
+    'resource_collections',
+    'subscriptions',
+    'permissions',
+    'audit',
 ]
 
 AUTH_USER_MODEL = 'accounts.User'
@@ -137,7 +141,28 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
-MEDIA_ROOT = os.getenv('MEDIA_ROOT') or BASE_DIR / 'media'
+
+
+# مسیر ذخیره‌سازی خصوصی فایل‌های کتابخانه
+PRIVATE_MEDIA_ROOT = Path(
+    os.getenv(
+        "PRIVATE_MEDIA_ROOT",
+        str(BASE_DIR.parent.parent / "private_media")
+    )
+)
+
+# تنظیم فضای ذخیره‌سازی فایل‌ها
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "OPTIONS": {
+            "location": PRIVATE_MEDIA_ROOT,
+        },
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
 
 
 # Email
