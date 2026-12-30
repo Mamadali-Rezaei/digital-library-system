@@ -14,12 +14,12 @@ function Cover({ book }: { book: Book }) {
   const request = useRequest()
   const [src, setSrc] = useState(fallback)
   useEffect(() => {
-    if (!book.cover_image) return
+    if (book.has_cover !== true) return
     const controller = new AbortController()
     let url: string | undefined
     Promise.resolve().then(() => {
       controller.signal.throwIfAborted()
-      return request(`${endpoint}${book.id}/cover/`, { signal: controller.signal })
+      return request(`${endpoint}${book.edition_id}/cover/`, { signal: controller.signal })
     })
       .then(async response => {
         if (!response.ok) return
@@ -51,12 +51,14 @@ function BookCard({ book }: { book: Book }) {
       <button onClick={() => dialog.current?.close()} aria-label="بستن"><X /></button>
       <h2>{book.title}</h2><p>{book.authors.join('، ')}</p>
       <p>{[book.categories.join('، '), year, book.language, book.format, access[book.access_policy]].filter(Boolean).join(' · ')}</p>
-      <p>{book.description}</p>
+      {book.resource_description && <p>{book.resource_description}</p>}
+      {book.edition_description && <p>توضیحات ویرایش: {book.edition_description}</p>}
+      {book.translators.length > 0 && <p>مترجم: {book.translators.join('، ')}</p>}
       {book.publishers.length > 0 && <p>ناشر: {book.publishers.join('، ')}</p>}
       {book.isbn && <p>شابک: <bdi>{book.isbn}</bdi></p>}
       {book.edition_number && <p>ویرایش: {book.edition_number}</p>}
       {book.printing_number && <p>چاپ: {book.printing_number}</p>}
-      <p>{book.keywords.join('، ')}</p>
+      {book.tags.length > 0 && <p>برچسب‌ها: {book.tags.join('، ')}</p>}
     </dialog>
   </article>
 }
@@ -105,7 +107,7 @@ function Catalog({ signedOut }: { signedOut: boolean }) {
     {error ? <div className="shelf-state" role="alert"><p>{error}</p><button onClick={() => { setError(''); retry(attempt + 1) }}>تلاش دوباره</button></div>
       : !shelf ? <p className="shelf-state" role="status">در حال بارگذاری کتاب‌ها...</p>
       : !shelf.results.length ? <div className="shelf-state" role="status"><BookOpen size={44} /><p>هنوز کتابی ثبت نشده است.</p></div>
-      : <section className="book-grid">{shelf.results.map(book => <BookCard key={book.id} book={book} />)}</section>}
+      : <section className="book-grid">{shelf.results.map(book => <BookCard key={book.edition_id} book={book} />)}</section>}
     {shelf && shelf.totalPages > 1 && <nav className="pages" aria-label="صفحه‌بندی">
       <button disabled={!shelf.previous} onClick={() => move(shelf.previous)}><ChevronRight />قبلی</button>
       صفحهٔ {page.toLocaleString('fa')} از {shelf.totalPages.toLocaleString('fa')}
