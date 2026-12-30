@@ -105,12 +105,6 @@ export async function fetchShelf(request: typeof guestFetch, page: number, signa
 }
 
 export function guestFetch(path: string, init?: RequestInit) {
-  return fetch(new URL(path, import.meta.env.VITE_API_BASE_URL?.trim() || window.location.origin), init)
-}
-
-export async function validFile(file: File) {
-  const header = new Uint8Array(await file.slice(0, 5).arrayBuffer())
-  const prefix = String.fromCharCode(...header)
-  return (/\.pdf$/i.test(file.name) && prefix === '%PDF-') ||
-    (/\.epub$/i.test(file.name) && prefix.startsWith('PK\x03\x04'))
+  const origin = import.meta.env.VITE_API_BASE_URL?.trim() || window.location.origin
+  return fetch(new URL(path.replace(/^\/+/, ''), `${origin.replace(/\/+$/, '')}/`), init)
 }

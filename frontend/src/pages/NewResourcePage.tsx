@@ -1,29 +1,32 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { BookPlus, FileUp, ImagePlus, Library, ScrollText, Trash2 } from 'lucide-react'
 import { useAuth } from '../components/useAuth'
 import { access, calendars, canCreate } from '../services/catalog'
 import { fileProblem, maxima, prepareBook } from '../services/book-validation'
-import { bookMessages, createBook } from '../services/book-api'
+import { bookMessages, createBook, fetchLookups, type Author, type FieldErrors } from '../services/book-api'
 
-function Upload({ cover = false, error, onProblem }: {
-  cover?: boolean; error?: string; onProblem: (name: string, message: string) => void
+function Problems({ name, errors }: { name: string; errors?: string[] }) {
+  return errors && <small role="alert" id={`${name}-error`} className="field-problem">
+    {errors.map((text, index) => <span key={index}>{text}</span>)}
+  </small>
+}
+
+function Upload({ cover = false, required = false, error, onProblem }: {
+  cover?: boolean; required?: boolean; error?: string[]; onProblem: (name: string, message: string) => void
 }) {
   const [file, choose] = useState<File>()
   const input = useRef<HTMLInputElement>(null)
   const label = cover ? 'تصویر جلد' : 'فایل کتاب'
   const name = cover ? 'cover_image' : 'file'
-  async function select(next?: File) {
+  function select(next?: File) {
     choose(next)
-    onProblem(name, '')
-    if (!next) return
-    const problem = await fileProblem(next, cover)
-    if (problem && input.current?.files?.[0] === next) onProblem(name, problem)
+    onProblem(name, next && !cover ? fileProblem(next) : '')
   }
   return <div className="upload-box">
-    <label>{cover ? <ImagePlus /> : <FileUp />}{label} {!cover && '*'}
-      <small>{cover ? 'JPG · PNG · WEBP' : 'PDF · EPUB'}</small>
-      <input ref={input} type="file" name={name} required={!cover}
+    <label>{cover ? <ImagePlus /> : <FileUp />}{label} {required && '*'}
+      <small>{cover ? 'JPG · PNG · WEBP' : 'PDF · EPUB · حداکثر ۵۰ مگابایت'}</small>
+      <input ref={input} type="file" name={name} required={required}
         aria-invalid={Boolean(error)} aria-describedby={error ? `${name}-error` : undefined}
         accept={cover ? '.png,.jpg,.jpeg,.webp' : '.pdf,.epub'} aria-label={label}
         onChange={event => void select(event.target.files?.[0])} />
@@ -34,7 +37,7 @@ function Upload({ cover = false, error, onProblem }: {
       void select()
       input.current?.focus()
     }}><Trash2 size={16} /> حذف فایل</button></>}
-    {error && <small role="alert" id={`${name}-error`} className="field-problem">{error}</small>}
+    <Problems name={name} errors={error} />
   </div>
 }
 
@@ -53,14 +56,33 @@ function BookForm() {
   const { session, authenticatedFetch } = useAuth()
   const navigate = useNavigate()
   const submitting = useRef(false)
-  const [year, setYear] = useState('')
+  const [publish, setPublish] = useState(false)
+  const [lookups, setLookups] = useState<Awaited<ReturnType<typeof fetchLookups>>>()
+  const [lookupError, setLookupError] = useState('')
   const [policy, setPolicy] = useState('')
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
-  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [errors, setErrors] = useState<FieldErrors>({})
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    queueMicrotask(() => {
+      if (signal.aborted) return
+      fetchLookups(signal).then(setLookups).catch(error => {
+        if (!signal.aborted) setLookupError(error instanceof TypeError ? bookMessages.network : error.message)
+      })
+    })
+    return () => controller.abort()
+  }, [])
 
   function updateProblem(name: string, problem: string) {
-    setErrors(current => ({ ...current, [name]: problem }))
+    setErrors(current => {
+      const next = { ...current }
+      if (problem) next[name] = [problem]
+      else delete next[name]
+      return next
+    })
     setMessage('')
   }
 
@@ -72,29 +94,19 @@ function BookForm() {
     submitting.current = true
     setPending(true)
     setMessage('')
-    setErrors({})
     try {
-      for (const name of ['file', 'cover_image']) {
-        const file = data.get(name)
-        if (!(file instanceof File)) continue
-        const problem = await fileProblem(file, name === 'cover_image')
-        if (problem) issues[name] = problem
-      }
-      if (!form.isConnected) return
-      const failure = Object.keys(issues).length
+      const result = Object.keys(issues).length
         ? { message: bookMessages.invalid, fields: issues }
-        : await createBook(authenticatedFetch, data)
+        : await createBook(authenticatedFetch, data, form.elements)
       if (!form.isConnected) return
-      if (!failure) {
-        const published = data.get('publication_status') === 'PUBLISHED'
-        form.reset()
-        navigate('/catalog', { replace: true, state: { notice: published
-          ? 'کتاب با موفقیت ثبت شد.'
-          : 'کتاب با موفقیت ثبت شد. فقط کتاب‌های منتشرشده در فهرست نمایش داده می‌شوند.' } })
+      if ('edition_id' in result) {
+        const notice = result.publication_status === 'PUBLISHED' ? result.message
+          : `${result.message} فقط کتاب‌های منتشرشده در فهرست نمایش داده می‌شوند.`
+        navigate('/catalog', { replace: true, state: { notice } })
         return
       }
-      setErrors(failure.fields)
-      setMessage(failure.message)
+      setErrors(result.fields)
+      setMessage(result.message)
       requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid=true]')?.focus())
     } finally {
       submitting.current = false
@@ -102,20 +114,28 @@ function BookForm() {
     }
   }
 
-  function field(name: string, label: string, required = false, choices?: Record<string, string>) {
+  function field(name: string, label: string, required = false, choices?: Record<string, string>, initial = '') {
     const props = { name, required, 'aria-invalid': Boolean(errors[name]),
       'aria-describedby': errors[name] ? `${name}-error` : undefined }
     const numeric = Boolean(maxima[name])
     return <label>{label}{required && ' *'}
-      {choices ? <select {...props} defaultValue="" onChange={name === 'access_policy' ? e => setPolicy(e.target.value) : undefined}>
-        <option value="">انتخاب کنید</option>
+      {choices ? <select {...props} defaultValue={initial}>
+        {!initial && <option value="">انتخاب کنید</option>}
         {Object.entries(choices).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
-      </select> : name === 'description' ? <textarea {...props} placeholder="معرفی کوتاه کتاب" rows={3} /> :
-        <input {...props} dir="auto" inputMode={numeric ? 'numeric' : 'text'}
-          placeholder={name === 'language' ? 'مثلاً fa یا en' : name === 'keywords' ? 'تاریخ، ادبیات' : label}
-          list={name === 'language' ? 'languages' : undefined}
-          onChange={name === 'publication_year' ? e => setYear(e.target.value.trim()) : undefined} />}
-      {errors[name] && <small id={`${name}-error`} className="field-problem">{errors[name]}</small>}
+      </select> : name.endsWith('_description') ? <textarea {...props} placeholder={label} rows={3} /> :
+        <input {...props} dir="auto" inputMode={numeric ? 'numeric' : 'text'} disabled={name === 'publishers' || name === 'tags'}
+          placeholder={name === 'language' ? 'مثلاً fa یا en' : label}
+          list={name === 'language' ? 'languages' : undefined} />}
+      <Problems name={name} errors={errors[name]} />
+    </label>
+  }
+  function relation(name: string, label: string, options?: Author[], required = false) {
+    return <label>{label}{required && ' *'}
+      <select multiple name={name} required={required} disabled={!options?.length}
+        aria-invalid={Boolean(errors[name])} aria-describedby={errors[name] ? `${name}-error` : undefined}>
+        {options?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+      <Problems name={name} errors={errors[name]} />
     </label>
   }
   return <main className="stacks entry">
@@ -125,24 +145,37 @@ function BookForm() {
       if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement)) return
       if (target.type !== 'file') updateProblem(target.name, '')
       if (target.name === 'publication_year') updateProblem('calendar_type', '')
-      if (target.name === 'access_policy') updateProblem('required_plan_level', '')
+      if (target.name === 'calendar_type') updateProblem('publication_year', '')
+      if (target.name === 'publication_status') {
+        setPublish(target.value === 'PUBLISHED')
+        setErrors({})
+      }
+      if (target.name === 'access_policy') {
+        setPolicy(target.value)
+        updateProblem('required_plan_level', '')
+      }
     }}>
       <p>موارد ستاره‌دار (*) الزامی و سایر موارد اختیاری هستند.</p>
+      {lookupError && <p role="alert">{lookupError}</p>}
       <fieldset disabled={pending}>
         <h2><Library /> شناسنامهٔ کتاب</h2>
-        {field('title', 'عنوان کتاب', true)}{field('author', 'نویسنده', true)}
-        {field('category', 'دسته‌بندی', true)}{field('language', 'زبان (کد زبان)', true)}
+        {field('title', 'عنوان کتاب', publish)}
+        {field('resource_type', 'نوع اثر', false, { BOOK: 'کتاب', ARTICLE: 'مقاله', THESIS: 'پایان‌نامه', JOURNAL: 'نشریه', OTHER: 'سایر' }, 'BOOK')}
+        {relation('authors', 'نویسندگان', lookups?.authors, publish)}
+        {relation('categories', 'دسته‌بندی‌ها', lookups?.categories, publish)}
+        {field('language', 'زبان (کد زبان)', publish)}
         <datalist id="languages"><option value="fa">فارسی</option><option value="en">انگلیسی</option></datalist>
-        {field('access_policy', 'سطح دسترسی', true, access)}
-        {field('publication_status', 'وضعیت انتشار', true, { DRAFT: 'پیش‌نویس', PUBLISHED: 'منتشرشده', ARCHIVED: 'بایگانی' })}
+        {field('access_policy', 'سطح دسترسی', publish, access)}
+        {field('publication_status', 'وضعیت انتشار', true, { DRAFT: 'پیش‌نویس', PUBLISHED: 'منتشرشده' }, 'DRAFT')}
         {policy === 'SUBSCRIPTION' && field('required_plan_level', 'حداقل سطح اشتراک', true, { 1: 'سطح ۱', 2: 'سطح ۲' })}
         <h2><ScrollText /> مشخصات تکمیلی</h2>
-        {field('publisher', 'ناشر')}{field('isbn', 'شابک')}
-        {field('publication_year', 'سال انتشار')}{year && field('calendar_type', 'نوع تقویم', true, calendars)}
+        {relation('translators', 'مترجمان', lookups?.authors)}{field('isbn', 'شابک')}
+        {field('publication_year', 'سال انتشار')}{field('calendar_type', 'نوع تقویم', false, calendars)}
         {field('edition_number', 'شماره ویرایش')}{field('printing_number', 'شماره چاپ')}
-        {field('keywords', 'کلیدواژه‌ها (با ویرگول جدا کنید)')}{field('description', 'توضیحات')}
+        {field('publishers', 'ناشران (فعلاً غیرفعال)')}{field('tags', 'برچسب‌ها (فعلاً غیرفعال)')}
+        {field('resource_description', 'توضیحات اثر')}{field('edition_description', 'توضیحات ویرایش')}
         <h2><FileUp /> فایل‌ها</h2>
-        <Upload error={errors.file} onProblem={updateProblem} />
+        <Upload required={publish} error={errors.file} onProblem={updateProblem} />
         <Upload cover error={errors.cover_image} onProblem={updateProblem} />
       </fieldset>
       {message && <p className="form-error" role="alert">{message}</p>}
